@@ -66,6 +66,19 @@ def value_from_dict(dictionary: dict, key: str, fall_back_value: any = None) -> 
     return dictionary[key] if key in dictionary else fall_back_value
 
 
+def battle_rating_of(economic_rank: int) -> float:
+    """The battle rating of an economic rank: rank 0 is 1.0 and every rank adds a third, shown with one decimal (1.0, 1.3, 1.7, 2.0 ...).
+    There is no highest rank, so a new top battle rating needs no change here.
+
+    Args:
+        economic_rank (int): Economic rank of wpcost.blkx (economicRankArcade, economicRankHistorical ...)
+
+    Returns:
+        float: Battle rating
+    """
+    return round(1 + economic_rank / 3, 1)
+
+
 def proper_round(num):
     abs_value = abs(num)
     if abs_value - int(abs_value) >= 0.5:

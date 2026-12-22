@@ -10,6 +10,7 @@ from utils.updater import update_dataset, update_images
 
 MAX_CONCURRENT_REQUESTS = 20
 semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+failed_vehicles: list[str] = []  # the vehicles that could not be made: they are missing from the nation files, so the run names them at its end
 
 
 def get_file_path(country, filename):
@@ -26,6 +27,7 @@ async def process_vehicle_async(vehicle, fetch_uri, vehicle_type, pbar):
             result = await asyncio.to_thread(create_vehicle, vehicle, fetch_uri)
         except Exception as e:
             cLogger.error(f'Error creating {vehicle_type} {vehicle} -> {e}', exc_info=True)
+            failed_vehicles.append(vehicle)
             result = None
         finally:
             if pbar:
@@ -101,7 +103,17 @@ async def main_async(verbose: bool = False):
         await asyncio.gather(*tasks)
 
 def main(verbose: bool = False):
+    failed_vehicles.clear()
+    partial_vehicles.clear()
     asyncio.run(main_async(verbose))
+    # the bot reads this after the run and tells its owner while either list has a vehicle in it
+    with open(path.join(".", "nations", "import-report.json"), 'w') as f:
+        json.dump({"missing": sorted(failed_vehicles), "partial": sorted(partial_vehicles)}, f, indent=2)
+    if partial_vehicles:
+        cLogger.error(f'{len(partial_vehicles)} vehicles were made without a part: '
+                      + ", ".join(f'{name} ({", ".join(parts)})' for name, parts in sorted(partial_vehicles.items())))
+    if failed_vehicles:
+        cLogger.error(f'{len(failed_vehicles)} vehicles could not be made and are missing: {", ".join(sorted(failed_vehicles))}')
 
 
 if __name__ == '__main__':

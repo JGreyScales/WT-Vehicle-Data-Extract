@@ -20,6 +20,27 @@ from utils.simple_functions import *
 from utils.update_localization import ALL_WEAPONS, ALL_AMMOS, ALL_EXPLOSIVES, ALL_AMMO_TYPES
 
 
+partial_vehicles: dict[str, list[str]] = {}  # vehicle -> its parts that could not be read (optional_part); main.py reports them
+
+
+def optional_part(v_name: str, part: str, make, fallback=None):
+    """Make one part of a vehicle that the vehicle can do without.
+    A field the game added or changed then costs that part, not the whole vehicle: until 2.63 one odd night vision block left every AH-64 out.
+
+    Args:
+        v_name (str): Vehicle's name
+        part (str): What is made, for the report
+        make (Callable): Makes the part
+        fallback (any): What the vehicle has instead when it fails
+    """
+    try:
+        return make()
+    except Exception as e:
+        cLogger.error(f'{v_name}: {part} could not be read, the vehicle is made without -> {e!r}', exc_info=True)
+        partial_vehicles.setdefault(v_name, []).append(part)
+        return fallback
+
+
 def get_vehicle_fetch_url(vehicle_name: str, unit_type_uri='/units/tankmodels'):
     """Get epi endpoint of a specific vehicle
 
@@ -60,9 +81,10 @@ def create_vehicle(v_name: str, v_fetch_path: str) -> Vehicle | None:
         return None
 
     data.has_customizable_weapons = True if "WeaponSlots" in details.keys() else False
-    data.weapons = create_weapons(v_name, details, data.has_customizable_weapons)
-    data.presets = create_presets(details, data.has_customizable_weapons, len(data.weapons) > 0)
-    data.customizable_presets = create_customizable_presets(details, len(data.weapons) > 0) if data.has_customizable_weapons else None
+    data.weapons = optional_part(v_name, 'weapons', lambda: create_weapons(v_name, details, data.has_customizable_weapons), [])
+    data.presets = optional_part(v_name, 'presets', lambda: create_presets(details, data.has_customizable_weapons, len(data.weapons) > 0), [])
+    data.customizable_presets = optional_part(v_name, 'customizable presets', lambda: create_customizable_presets(
+        details, len(data.weapons) > 0)) if data.has_customizable_weapons else None
     return data
 
 
@@ -115,13 +137,14 @@ def create_vehicle_data(v_name: str, v_details: dict, v_fetch_path, vehicle_type
     vehicle.version = getVersion()
 
     vehicle.era = value_from_dict(vehicle_data, 'rank')
-    vehicle.arcade_br = BATTLE_RATINGS[value_from_dict(vehicle_data, 'economiceraArcade', value_from_dict(vehicle_data, 'economicRankArcade', 1.0))]
-    vehicle.realistic_br = BATTLE_RATINGS[value_from_dict(vehicle_data, 'economiceraHistorical', value_from_dict(vehicle_data, 'economicRankHistorical', 1.0))]
-    vehicle.simulator_br = BATTLE_RATINGS[value_from_dict(vehicle_data, 'economiceraSimulation', value_from_dict(vehicle_data, 'economicRankSimulation', 1.0))]
+    vehicle.arcade_br = battle_rating_of(value_from_dict(vehicle_data, 'economiceraArcade', value_from_dict(vehicle_data, 'economicRankArcade')))
+    vehicle.realistic_br = battle_rating_of(value_from_dict(vehicle_data, 'economiceraHistorical', value_from_dict(vehicle_data, 'economicRankHistorical')))
+    vehicle.simulator_br = battle_rating_of(value_from_dict(vehicle_data, 'economiceraSimulation', value_from_dict(vehicle_data, 'economicRankSimulation')))
+    # a vehicle that plays ground battles at another rating states it apart; the others play them at the rating of the mode
     economic_rank_tank_historical = value_from_dict(vehicle_data, 'economicRankTankHistorical')
-    vehicle.realistic_ground_br = BATTLE_RATINGS[economic_rank_tank_historical] if economic_rank_tank_historical is not None else vehicle.realistic_br
-    economic_rank_simulation = value_from_dict(vehicle_data, 'economiceraSimulation', value_from_dict(vehicle_data, 'economicRankSimulation', 1.0))
-    vehicle.simulator_ground_br = BATTLE_RATINGS[economic_rank_simulation] if economic_rank_simulation is not None else vehicle.simulator_br
+    vehicle.realistic_ground_br = battle_rating_of(economic_rank_tank_historical) if economic_rank_tank_historical is not None else vehicle.realistic_br
+    economic_rank_tank_simulation = value_from_dict(vehicle_data, 'economicRankTankSimulation')
+    vehicle.simulator_ground_br = battle_rating_of(economic_rank_tank_simulation) if economic_rank_tank_simulation is not None else vehicle.simulator_br
 
     vehicle.value = value_from_dict(vehicle_data, 'value', 0)
     vehicle.req_exp = value_from_dict(vehicle_data, 'reqExp', 0)
@@ -135,21 +158,7 @@ def create_vehicle_data(v_name: str, v_details: dict, v_fetch_path, vehicle_type
     vehicle.hull_armor = value_from_dict(vehicle_tags, 'armorThicknessHull', [])
     vehicle.turret_armor = value_from_dict(vehicle_tags, 'armorThicknessTurret', [])
 
-    vehicle_phys_mass = value_from_dict(vehicle_phys, 'Mass', value_from_dict(vehicle_phys, 'mass'))
-    if vehicle_phys_mass is not None:
-        empty_mass = value_from_dict(vehicle_phys_mass, 'Empty', 0)
-        fuel_mass = value_from_dict(vehicle_phys_mass, 'Fuel', 0)
-        vehicle.mass = int (empty_mass + fuel_mass)
-    else:
-        fm_path: str = value_from_dict(v_details, "fmFile")
-        fm_key = fm_path.replace("fm/", "").replace(".blk", "") if fm_path else v_name
-        flight_model: dict = myFetch(get_vehicle_fetch_url(fm_key, VEHICLE_FETCH_URI['air_fm']), True)
-
-        mass_object: dict = value_from_dict(flight_model, 'Mass', {})
-        empty_mass = value_from_dict(mass_object, 'EmptyMass', 0)
-        fuel_mass = value_from_dict(mass_object, 'MaxFuelMass0', 0)
-        oil_mass = value_from_dict(mass_object, 'OilMass', 0)
-        vehicle.mass = int(empty_mass + fuel_mass + oil_mass)
+    vehicle.mass = optional_part(v_name, 'mass', lambda: vehicle_mass(v_name, v_details, vehicle_phys), 0)
 
     vehicle.train1_cost = value_from_dict(vehicle_data, 'trainCost', 0)
     vehicle.train2_cost = value_from_dict(vehicle_data, 'train2Cost', 0)
@@ -176,14 +185,34 @@ def create_vehicle_data(v_name: str, v_details: dict, v_fetch_path, vehicle_type
     vehicle.repair_cost_full_upgraded_simulator = value_from_dict(vehicle_data, 'repairCostFullUpgradedSimulation', 0)
     vehicle.required_vehicle = value_from_dict(vehicle_data, 'reqAir', None)
 
-    vehicle.engine = create_vehicle_data_engine(v_fetch_path, vehicle_phys, vehicle_tags)
-    vehicle.aerodynamics = create_vehicle_data_aerodynamics(vehicle_wiki, vehicle_tags) if vehicle.vehicle_type in AIR_TYPES else None
-    vehicle.modifications = create_vehicle_data_modifications(vehicle_data)
-    night_vision_devices = create_vehicle_night_vision(v_details, vehicle.vehicle_type)
+    vehicle.engine = optional_part(v_name, 'engine', lambda: create_vehicle_data_engine(v_fetch_path, vehicle_phys, vehicle_tags))
+    vehicle.aerodynamics = optional_part(v_name, 'aerodynamics', lambda: create_vehicle_data_aerodynamics(
+        vehicle_wiki, vehicle_tags)) if vehicle.vehicle_type in AIR_TYPES else None
+    vehicle.modifications = optional_part(v_name, 'modifications', lambda: create_vehicle_data_modifications(vehicle_data), set())
+    night_vision_devices = optional_part(v_name, 'night vision', lambda: create_vehicle_night_vision(v_details, vehicle.vehicle_type), (None, None))
     vehicle.ir_devices = night_vision_devices[0]
     vehicle.thermal_devices = night_vision_devices[1]
-    vehicle.ballistic_computer = create_vehicle_ballistic_computer(v_details, vehicle.vehicle_type)
+    vehicle.ballistic_computer = optional_part(v_name, 'ballistic computer', lambda: create_vehicle_ballistic_computer(v_details, vehicle.vehicle_type))
     return vehicle
+
+
+def vehicle_mass(v_name: str, v_details: dict, vehicle_phys: dict) -> int:
+    """The mass of a vehicle with its fuel (and oil), in kilograms"""
+    vehicle_phys_mass = value_from_dict(vehicle_phys, 'Mass', value_from_dict(vehicle_phys, 'mass'))
+    if vehicle_phys_mass is not None:
+        empty_mass = value_from_dict(vehicle_phys_mass, 'Empty', 0)
+        fuel_mass = value_from_dict(vehicle_phys_mass, 'Fuel', 0)
+        return int(empty_mass + fuel_mass)
+    else:
+        fm_path: str = value_from_dict(v_details, "fmFile")
+        fm_key = fm_path.replace("fm/", "").replace(".blk", "") if fm_path else v_name
+        flight_model: dict = myFetch(get_vehicle_fetch_url(fm_key, VEHICLE_FETCH_URI['air_fm']), True)
+
+        mass_object: dict = value_from_dict(flight_model, 'Mass', {})
+        empty_mass = value_from_dict(mass_object, 'EmptyMass', 0)
+        fuel_mass = value_from_dict(mass_object, 'MaxFuelMass0', 0)
+        oil_mass = value_from_dict(mass_object, 'OilMass', 0)
+        return int(empty_mass + fuel_mass + oil_mass)
 
 
 def create_vehicle_data_engine(v_fetch_path: str, vehicle_phys: dict, vehicle_tags: dict) -> Engine:
@@ -336,7 +365,10 @@ def create_vehicle_night_vision(v_details: dict, vehicle_type: str) -> tuple[Nig
     for device in night_vision_devices:
         if device in device_mapping:
             device_obj, attribute, generation_dict = device_mapping[device]
-            resolution = tuple(value_from_dict(night_vision_devices.get(device), 'resolution'))
+            resolution = value_from_dict(night_vision_devices.get(device), 'resolution')
+            if resolution is None:
+                continue  # a sight without a picture of its own, such as the AH-64 pilot's {"passthrough": true} (2.63)
+            resolution = tuple(resolution)
             setattr(device_obj, attribute, generation_dict.get(resolution))
         else:
             return None, None
